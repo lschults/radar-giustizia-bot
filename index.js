@@ -68,8 +68,8 @@ app.get('/consultar', async (req, res) => {
     };
     const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
 
-    // 1. Seleciona a Região via selectOption nativo do Playwright
-    const regSel = page.locator('select[name*="regione" i], select[id*="regione" i]').first();
+    // TELA 1 - Passo 1: Seleciona regioneRicerca
+    const regSel = page.locator('#regioneRicerca, select[name="regioneRicerca"]').first();
     if (await regSel.count() > 0 && regName) {
       const regVal = await regSel.evaluate((el, r) => {
         const o = Array.from(el.options).find(opt => opt.text.toLowerCase().includes(r.toLowerCase()));
@@ -77,12 +77,13 @@ app.get('/consultar', async (req, res) => {
       }, regName);
       if (regVal) {
         await regSel.selectOption(regVal);
-        await page.waitForTimeout(2000);
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(1000);
       }
     }
 
-    // 2. Seleciona o Ufficio Giudiziario pelo idufficio
-    const uffSel = page.locator('select[name*="ufficio" i], select[id*="ufficio" i]').first();
+    // TELA 1 - Passo 2: Seleciona ufficioRicerca pelo idufficio
+    const uffSel = page.locator('#ufficioRicerca, select[name="ufficioRicerca"]').first();
     if (await uffSel.count() > 0) {
       const uffVal = await uffSel.evaluate((el, id) => {
         const o = Array.from(el.options).find(opt => (opt.value || '').includes(id));
@@ -90,24 +91,35 @@ app.get('/consultar', async (req, res) => {
       }, idufficio);
       if (uffVal) {
         await uffSel.selectOption(uffVal);
-        await page.waitForTimeout(2000);
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(1000);
       }
     }
 
-    // 3. Seleciona o Registro (Contenzioso Civile / Ruolo Generale)
-    const regisSel = page.locator('select[name*="registro" i], select[id*="registro" i]').first();
+    // TELA 1 - Passo 3: Seleciona registroRicerca (Contenzioso Civile / Ruolo Generale)
+    const regisSel = page.locator('#registroRicerca, select[name="registroRicerca"]').first();
     if (await regisSel.count() > 0) {
       const regisVal = await regisSel.evaluate((el) => {
-        const o = Array.from(el.options).find(opt => /ruolo generale|contenzioso|sicid/i.test(opt.text) && opt.value);
+        const o = Array.from(el.options).find(opt => /contenzioso|ruolo generale|sicid/i.test(opt.text) && opt.value);
         return o ? o.value : null;
       });
       if (regisVal) {
         await regisSel.selectOption(regisVal);
-        await page.waitForTimeout(2000);
+        await page.waitForTimeout(1000);
       }
     }
 
-    // 4. Resolve reCAPTCHA ou CAPTCHA de imagem se presente
+    // TELA 1 - Passo 4: Clica no botão Avanti / Ricerca para abrir a Tela 2 (onde ficam Numero e Anno)
+    const step1Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
+    if (await step1Btn.count() > 0) {
+      await Promise.all([
+        page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
+        step1Btn.click({ force: true })
+      ]);
+      await page.waitForTimeout(1500);
+    }
+
+    // TELA 2 - Resolve reCAPTCHA ou CAPTCHA de imagem se presente
     const siteKey = await page.evaluate(() => {
       const el = document.querySelector('[data-sitekey]');
       return el ? el.getAttribute('data-sitekey') : null;
@@ -131,23 +143,23 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // 5. Preenche Numero e Anno e clica no botão real de busca (ignorando .noscreen)
+    // TELA 2 - Preenche Numero e Anno e clica em Ricerca
     const inpRuolo = page.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i]').first();
     if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
 
     const inpAnno = page.locator('input[name*="anno" i], input[id*="anno" i]').first();
     if (await inpAnno.count() > 0) await inpAnno.fill(anno);
 
-    const submitBtn = page.locator('input[type="submit"]:not(.noscreen)[value*="Ricerca" i], input[type="submit"]:not(.noscreen)[value*="Cerca" i], input[type="submit"]:not(.noscreen)[value*="Avanti" i], button:not(.noscreen):has-text("Ricerca"), input[type="submit"]:not(.noscreen)').last();
-    if (await submitBtn.count() > 0) {
+    const step2Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
+    if (await step2Btn.count() > 0) {
       await Promise.all([
         page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
-        submitBtn.click({ force: true })
+        step2Btn.click({ force: true })
       ]);
       await page.waitForTimeout(2000);
     }
 
-    // 6. Extrai dados da tabela resultante
+    // Extrai dados da tabela resultante
     const scraped = await page.evaluate(() => {
       const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
         Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
@@ -166,7 +178,7 @@ app.get('/consultar', async (req, res) => {
       });
 
       const inputs = Array.from(document.querySelectorAll('select, input[type="text"]')).map(el => el.name || el.id).filter(Boolean);
-      const bodySnippet = (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 400);
+      const bodySnippet = (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 450);
 
       return {
         pageTitle: document.title,
@@ -187,7 +199,7 @@ app.get('/consultar', async (req, res) => {
     }
 
     return res.status(502).json({
-      error: 'PST_STEP_INFO',
+      error: 'PST_STEP2_INFO',
       debugTitle: scraped.pageTitle,
       inputsFound: scraped.inputsFound,
       bodySnippet: scraped.bodySnippet
