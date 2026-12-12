@@ -54,62 +54,60 @@ app.get('/consultar', async (req, res) => {
     });
     const page = await context.newPage();
 
-    // URL oficial do Contenzioso Civile no Servizi PST Giustizia
     const pstHost = 'servizipst.' + 'giustizia' + '.it';
     const pstUrl = 'https://' + pstHost + '/PST/it/pst_2_6_1.wp';
-    await page.goto(pstUrl, { waitUntil: 'domcontentloaded', timeout: 35000 });
-    await page.waitForTimeout(1500);
+    await page.goto(pstUrl, { waitUntil: 'networkidle', timeout: 35000 });
 
-    // 1. Seleciona a Região correspondente ao prefixo do idufficio (ex: 032 -> Friuli-Venezia Giulia)
     const regPrefixMap = {
       '066': 'Abruzzo', '076': 'Basilicata', '079': 'Calabria', '080': 'Calabria',
-      '063': 'Campania', '065': 'Campania', '037': 'Emilia-Romagna', '032': 'Friuli-Venezia Giulia',
+      '063': 'Campania', '065': 'Campania', '037': 'Emilia-Romagna', '032': 'Friuli',
       '058': 'Lazio', '010': 'Liguria', '015': 'Lombardia', '042': 'Marche',
       '070': 'Molise', '001': 'Piemonte', '072': 'Puglia', '075': 'Puglia',
       '092': 'Sardegna', '082': 'Sicilia', '087': 'Sicilia', '048': 'Toscana',
-      '022': 'Trentino-Alto Adige', '054': 'Umbria', '007': 'Valle d\'Aosta', '027': 'Veneto'
+      '022': 'Trentino', '054': 'Umbria', '007': 'Aosta', '027': 'Veneto'
     };
     const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
 
-    const regSel = await page.$('select[name*="regione" i], select[id*="regione" i]');
-    if (regSel && regName) {
-      await page.evaluate(({ el, regName }) => {
-        const opt = Array.from(el.options).find(o => o.text.toLowerCase().includes(regName.toLowerCase()));
-        if (opt) {
-          el.value = opt.value;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }, { el: regSel, regName });
-      await page.waitForTimeout(1500);
+    // 1. Seleciona a Região via selectOption nativo do Playwright
+    const regSel = page.locator('select[name*="regione" i], select[id*="regione" i]').first();
+    if (await regSel.count() > 0 && regName) {
+      const regVal = await regSel.evaluate((el, r) => {
+        const o = Array.from(el.options).find(opt => opt.text.toLowerCase().includes(r.toLowerCase()));
+        return o ? o.value : null;
+      }, regName);
+      if (regVal) {
+        await regSel.selectOption(regVal);
+        await page.waitForTimeout(2000);
+      }
     }
 
     // 2. Seleciona o Ufficio Giudiziario pelo idufficio
-    const uffSel = await page.$('select[name*="ufficio" i], select[id*="ufficio" i]');
-    if (uffSel) {
-      await page.evaluate(({ el, idufficio }) => {
-        const opt = Array.from(el.options).find(o => (o.value || '').includes(idufficio));
-        if (opt) {
-          el.value = opt.value;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }, { el: uffSel, idufficio });
-      await page.waitForTimeout(1500);
+    const uffSel = page.locator('select[name*="ufficio" i], select[id*="ufficio" i]').first();
+    if (await uffSel.count() > 0) {
+      const uffVal = await uffSel.evaluate((el, id) => {
+        const o = Array.from(el.options).find(opt => (opt.value || '').includes(id));
+        return o ? o.value : null;
+      }, idufficio);
+      if (uffVal) {
+        await uffSel.selectOption(uffVal);
+        await page.waitForTimeout(2000);
+      }
     }
 
-    // 3. Seleciona o Registro (Ruolo Generale - Contenzioso Civile)
-    const regisSel = await page.$('select[name*="registro" i], select[id*="registro" i]');
-    if (regisSel) {
-      await page.evaluate((el) => {
-        const opt = Array.from(el.options).find(o => /ruolo generale|contenzioso|sicid/i.test(o.text) && o.value);
-        if (opt) {
-          el.value = opt.value;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }, regisSel);
-      await page.waitForTimeout(1500);
+    // 3. Seleciona o Registro (Contenzioso Civile / Ruolo Generale)
+    const regisSel = page.locator('select[name*="registro" i], select[id*="registro" i]').first();
+    if (await regisSel.count() > 0) {
+      const regisVal = await regisSel.evaluate((el) => {
+        const o = Array.from(el.options).find(opt => /ruolo generale|contenzioso|sicid/i.test(opt.text) && opt.value);
+        return o ? o.value : null;
+      });
+      if (regisVal) {
+        await regisSel.selectOption(regisVal);
+        await page.waitForTimeout(2000);
+      }
     }
 
-    // 4. Resolve reCAPTCHA ou CAPTCHA de imagem
+    // 4. Resolve reCAPTCHA ou CAPTCHA de imagem se presente
     const siteKey = await page.evaluate(() => {
       const el = document.querySelector('[data-sitekey]');
       return el ? el.getAttribute('data-sitekey') : null;
@@ -123,34 +121,33 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    const captchaImg = await page.$('img[src*="captcha" i], img[id*="captcha" i]');
-    if (captchaImg && CAPTCHA_KEY) {
+    const captchaImg = page.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
+    if (await captchaImg.count() > 0 && CAPTCHA_KEY) {
       const buf = await captchaImg.screenshot();
       const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
       if (code) {
-        const capInput = await page.$('input[name*="captcha" i], input[id*="captcha" i]');
-        if (capInput) await capInput.fill(code);
+        const capInput = page.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
+        if (await capInput.count() > 0) await capInput.fill(code);
       }
     }
 
-    // 5. Preenche Numero e Anno e submete
-    await page.evaluate(({ ruolo, anno }) => {
-      const inpRuolo = document.querySelector('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i]');
-      if (inpRuolo) inpRuolo.value = ruolo;
-      const inpAnno = document.querySelector('input[name*="anno" i], input[id*="anno" i]');
-      if (inpAnno) inpAnno.value = anno;
-    }, { ruolo, anno });
+    // 5. Preenche Numero e Anno e clica em Ricerca
+    const inpRuolo = page.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i]').first();
+    if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
 
-    const submitBtn = await page.$('input[type="submit"], button[type="submit"], input[value*="Ricerca" i], button:has-text("Ricerca")');
-    if (submitBtn) {
+    const inpAnno = page.locator('input[name*="anno" i], input[id*="anno" i]').first();
+    if (await inpAnno.count() > 0) await inpAnno.fill(anno);
+
+    const submitBtn = page.locator('input[type="submit"], button[type="submit"], input[value*="Ricerca" i], button:has-text("Ricerca")').first();
+    if (await submitBtn.count() > 0) {
       await Promise.all([
-        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}),
+        page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
         submitBtn.click()
       ]);
       await page.waitForTimeout(1500);
     }
 
-    // 6. Extrai dados da tabela resultante ou retorna os campos encontrados para ajuste fino
+    // 6. Extrai dados da tabela resultante
     const scraped = await page.evaluate(() => {
       const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
         Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
@@ -169,6 +166,7 @@ app.get('/consultar', async (req, res) => {
       });
 
       const inputs = Array.from(document.querySelectorAll('select, input[type="text"]')).map(el => el.name || el.id).filter(Boolean);
+      const bodySnippet = (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 400);
 
       return {
         pageTitle: document.title,
@@ -176,7 +174,8 @@ app.get('/consultar', async (req, res) => {
         giudice: info.giudice || null,
         sezione: info.sezione || null,
         storico,
-        inputsFound: inputs
+        inputsFound: inputs,
+        bodySnippet
       };
     });
 
@@ -187,7 +186,12 @@ app.get('/consultar', async (req, res) => {
       return res.json(scraped);
     }
 
-    return res.status(502).json({ error: 'PST_STEP_INFO', debugTitle: scraped.pageTitle, inputsFound: scraped.inputsFound });
+    return res.status(502).json({
+      error: 'PST_STEP_INFO',
+      debugTitle: scraped.pageTitle,
+      inputsFound: scraped.inputsFound,
+      bodySnippet: scraped.bodySnippet
+    });
   } catch (err) {
     if (browser) await browser.close();
     return res.status(500).json({ error: err.message });
