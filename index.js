@@ -133,112 +133,106 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // Captura se o clique no botão abre uma nova aba (popup) ou navega na mesma página
-    const popupPromise = context.waitForEvent('page', { timeout: 10000 }).catch(() => null);
     const step1Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
     if (await step1Btn.count() > 0) {
-      await step1Btn.click({ force: true });
-    }
-    const popupPage = await popupPromise;
-    const activePage = popupPage || page;
-    await activePage.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {});
-    await activePage.waitForTimeout(2500);
-
-    // Se houver um botão/link interno para iniciar a busca anônima (es. "Accedi" / "Consultazione"), clica nele
-    const startLink = activePage.locator('a:has-text("Consultazione"), a:has-text("Accedi"), a[href*="sicid" i], a[href*="contenzioso" i]').first();
-    if (await startLink.count() > 0 && await activePage.locator('input').count() === 0) {
       await Promise.all([
-        activePage.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {}),
-        startLink.click({ force: true })
+        page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
+        step1Btn.click({ force: true })
       ]);
-      await activePage.waitForTimeout(2000);
+      await page.waitForTimeout(2500);
     }
 
-    // Resolve reCAPTCHA ou CAPTCHA de imagem
-    const siteKey = await activePage.evaluate(() => {
-      const el = document.querySelector('[data-sitekey]');
-      return el ? el.getAttribute('data-sitekey') : null;
-    });
-    if (siteKey && CAPTCHA_KEY) {
-      const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: activePage.url() });
-      if (token) {
-        await activePage.evaluate((t) => {
-          document.querySelectorAll('[name="g-recaptcha-response"]').forEach(el => { el.value = t; });
-        }, token);
+    // Procura em TODOS os frames da página onde está o formulário de Numero / Anno
+    let formFrame = null;
+    const frameDebug = [];
+    for (const f of page.frames()) {
+      const info = await f.evaluate(() => {
+        const inputs = Array.from(document.querySelectorAll('input, select')).map(el => (el.name || el.id || el.type)).filter(Boolean);
+        return { url: window.location.href, inputs };
+      }).catch(() => ({ url: '', inputs: [] }));
+      frameDebug.push(info);
+      if (info.inputs.some(n => /numero|ruolo|anno|captcha/i.test(n))) {
+        formFrame = f;
       }
     }
 
-    const captchaImg = activePage.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
-    if (await captchaImg.count() > 0 && CAPTCHA_KEY) {
-      const buf = await captchaImg.screenshot();
-      const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
-      if (code) {
-        const capInput = activePage.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
-        if (await capInput.count() > 0) await capInput.fill(code);
-      }
-    }
-
-    // Preenche Numero e Anno
-    const inpRuolo = activePage.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i], input[id*="ruolo" i]').first();
-    if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
-
-    const inpAnno = activePage.locator('input[name*="anno" i], input[id*="anno" i]').first();
-    if (await inpAnno.count() > 0) await inpAnno.fill(anno);
-
-    const step2Btn = activePage.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen), button:has-text("Ricerca"), button:has-text("Cerca")').last();
-    if (await step2Btn.count() > 0) {
-      await Promise.all([
-        activePage.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
-        step2Btn.click({ force: true })
-      ]);
-      await activePage.waitForTimeout(2000);
-    }
-
-    const scraped = await activePage.evaluate(() => {
-      const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
-        Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
-      ).filter(r => r.length >= 2);
-
-      const info = {};
-      const storico = [];
-      rows.forEach(r => {
-        const k = r[0].toLowerCase();
-        if (k.includes('stato')) info.stato = r[1];
-        if (k.includes('giudice')) info.giudice = r[1];
-        if (k.includes('sezione')) info.sezione = r[1];
-        if (/^\d{2}\/\d{2}\/\d{4}$/.test(r[0])) {
-          storico.push({ data: r[0], descrizione: r.slice(1).join(' — ') });
+    if (formFrame) {
+      const siteKey = await formFrame.evaluate(() => {
+        const el = document.querySelector('[data-sitekey]');
+        return el ? el.getAttribute('data-sitekey') : null;
+      });
+      if (siteKey && CAPTCHA_KEY) {
+        const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: formFrame.url() });
+        if (token) {
+          await formFrame.evaluate((t) => {
+            document.querySelectorAll('[name="g-recaptcha-response"]').forEach(el => { el.value = t; });
+          }, token);
         }
+      }
+
+      const captchaImg = formFrame.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
+      if (await captchaImg.count() > 0 && CAPTCHA_KEY) {
+        const buf = await captchaImg.screenshot();
+        const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
+        if (code) {
+          const capInput = formFrame.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
+          if (await capInput.count() > 0) await capInput.fill(code);
+        }
+      }
+
+      const inpRuolo = formFrame.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i], input[id*="ruolo" i]').first();
+      if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
+
+      const inpAnno = formFrame.locator('input[name*="anno" i], input[id*="anno" i]').first();
+      if (await inpAnno.count() > 0) await inpAnno.fill(anno);
+
+      const step2Btn = formFrame.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen), button:has-text("Ricerca"), button:has-text("Cerca")').last();
+      if (await step2Btn.count() > 0) {
+        await Promise.all([
+          page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
+          step2Btn.click({ force: true })
+        ]);
+        await page.waitForTimeout(2500);
+      }
+
+      const scraped = await formFrame.evaluate(() => {
+        const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
+          Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
+        ).filter(r => r.length >= 2);
+
+        const info = {};
+        const storico = [];
+        rows.forEach(r => {
+          const k = r[0].toLowerCase();
+          if (k.includes('stato')) info.stato = r[1];
+          if (k.includes('giudice')) info.giudice = r[1];
+          if (k.includes('sezione')) info.sezione = r[1];
+          if (/^\d{2}\/\d{2}\/\d{4}$/.test(r[0])) {
+            storico.push({ data: r[0], descrizione: r.slice(1).join(' — ') });
+          }
+        });
+
+        return {
+          stato: info.stato || null,
+          giudice: info.giudice || null,
+          sezione: info.sezione || null,
+          storico,
+          rawRows: rows.slice(0, 12)
+        };
       });
 
-      const allInputs = Array.from(document.querySelectorAll('select, input')).map(el => (el.name || el.id || el.type)).filter(Boolean);
-      const links = Array.from(document.querySelectorAll('main a, #content a, .content a')).map(a => a.innerText.trim() + ' -> ' + a.href).slice(0, 8);
+      await browser.close();
 
-      return {
-        currentUrl: window.location.href,
-        pageTitle: document.title,
-        stato: info.stato || null,
-        giudice: info.giudice || null,
-        sezione: info.sezione || null,
-        storico,
-        allInputs,
-        links
-      };
-    });
+      if (scraped.stato || scraped.giudice || scraped.storico.length > 0) {
+        cache.set(key, scraped);
+        return res.json(scraped);
+      }
 
-    await browser.close();
-
-    if (scraped.stato || scraped.giudice || scraped.storico.length > 0) {
-      cache.set(key, scraped);
-      return res.json(scraped);
+      return res.status(502).json({ error: 'PST_FRAME_RESULT_EMPTY', rawRows: scraped.rawRows });
     }
 
-    return res.status(502).json({
-      error: 'PST_FINAL_CHECK',
-      currentUrl: scraped.currentUrl,
-      allInputs: scraped.allInputs,
-      links: scraped.links
-    });
+    await browser.close();
+    return res.status(502).json({ error: 'PST_NO_FORM_FRAME', frames: frameDebug });
   } catch (err) {
     if (browser) await browser.close();
     return res.status(500).json({ error: err.message });
