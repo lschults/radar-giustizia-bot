@@ -133,67 +133,68 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
+    // Captura se o clique no botão abre uma nova aba (popup) ou navega na mesma página
+    const popupPromise = context.waitForEvent('page', { timeout: 10000 }).catch(() => null);
     const step1Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
     if (await step1Btn.count() > 0) {
+      await step1Btn.click({ force: true });
+    }
+    const popupPage = await popupPromise;
+    const activePage = popupPage || page;
+    await activePage.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {});
+    await activePage.waitForTimeout(2500);
+
+    // Se houver um botão/link interno para iniciar a busca anônima (es. "Accedi" / "Consultazione"), clica nele
+    const startLink = activePage.locator('a:has-text("Consultazione"), a:has-text("Accedi"), a[href*="sicid" i], a[href*="contenzioso" i]').first();
+    if (await startLink.count() > 0 && await activePage.locator('input').count() === 0) {
       await Promise.all([
-        page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
-        step1Btn.click({ force: true })
+        activePage.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {}),
+        startLink.click({ force: true })
       ]);
-      await page.waitForTimeout(2000);
+      await activePage.waitForTimeout(2000);
     }
 
-    // TELA 2 (Contenzioso Civile): Localiza o frame ou página principal onde está o formulário de busca
-    let targetFrame = page.mainFrame();
-    for (const f of page.frames()) {
-      const hasInput = await f.locator('input').count().catch(() => 0);
-      if (hasInput > 0 && f !== page.mainFrame()) {
-        targetFrame = f;
-        break;
-      }
-    }
-
-    // Resolve reCAPTCHA ou CAPTCHA de imagem no frame ativo
-    const siteKey = await targetFrame.evaluate(() => {
+    // Resolve reCAPTCHA ou CAPTCHA de imagem
+    const siteKey = await activePage.evaluate(() => {
       const el = document.querySelector('[data-sitekey]');
       return el ? el.getAttribute('data-sitekey') : null;
     });
     if (siteKey && CAPTCHA_KEY) {
-      const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: targetFrame.url() });
+      const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: activePage.url() });
       if (token) {
-        await targetFrame.evaluate((t) => {
+        await activePage.evaluate((t) => {
           document.querySelectorAll('[name="g-recaptcha-response"]').forEach(el => { el.value = t; });
         }, token);
       }
     }
 
-    const captchaImg = targetFrame.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
+    const captchaImg = activePage.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
     if (await captchaImg.count() > 0 && CAPTCHA_KEY) {
       const buf = await captchaImg.screenshot();
       const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
       if (code) {
-        const capInput = targetFrame.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
+        const capInput = activePage.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
         if (await capInput.count() > 0) await capInput.fill(code);
       }
     }
 
-    // Preenche Numero e Anno (aceitando input text, number ou tel)
-    const inpRuolo = targetFrame.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i], input[id*="ruolo" i]').first();
+    // Preenche Numero e Anno
+    const inpRuolo = activePage.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i], input[id*="ruolo" i]').first();
     if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
 
-    const inpAnno = targetFrame.locator('input[name*="anno" i], input[id*="anno" i]').first();
+    const inpAnno = activePage.locator('input[name*="anno" i], input[id*="anno" i]').first();
     if (await inpAnno.count() > 0) await inpAnno.fill(anno);
 
-    const step2Btn = targetFrame.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen), button:has-text("Ricerca"), button:has-text("Cerca")').last();
+    const step2Btn = activePage.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen), button:has-text("Ricerca"), button:has-text("Cerca")').last();
     if (await step2Btn.count() > 0) {
       await Promise.all([
-        page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
+        activePage.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
         step2Btn.click({ force: true })
       ]);
-      await page.waitForTimeout(2000);
+      await activePage.waitForTimeout(2000);
     }
 
-    // Extrai dados da tabela resultante
-    const scraped = await targetFrame.evaluate(() => {
+    const scraped = await activePage.evaluate(() => {
       const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
         Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
       ).filter(r => r.length >= 2);
@@ -211,16 +212,17 @@ app.get('/consultar', async (req, res) => {
       });
 
       const allInputs = Array.from(document.querySelectorAll('select, input')).map(el => (el.name || el.id || el.type)).filter(Boolean);
-      const bodySnippet = (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 450);
+      const links = Array.from(document.querySelectorAll('main a, #content a, .content a')).map(a => a.innerText.trim() + ' -> ' + a.href).slice(0, 8);
 
       return {
+        currentUrl: window.location.href,
         pageTitle: document.title,
         stato: info.stato || null,
         giudice: info.giudice || null,
         sezione: info.sezione || null,
         storico,
         allInputs,
-        bodySnippet
+        links
       };
     });
 
@@ -232,10 +234,10 @@ app.get('/consultar', async (req, res) => {
     }
 
     return res.status(502).json({
-      error: 'PST_CONTENZIOSO_INFO',
-      debugTitle: scraped.pageTitle,
+      error: 'PST_FINAL_CHECK',
+      currentUrl: scraped.currentUrl,
       allInputs: scraped.allInputs,
-      bodySnippet: scraped.bodySnippet
+      links: scraped.links
     });
   } catch (err) {
     if (browser) await browser.close();
