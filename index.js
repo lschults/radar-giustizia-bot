@@ -68,7 +68,7 @@ app.get('/consultar', async (req, res) => {
     };
     const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
 
-    // TELA 1 - Passo 1: Seleciona regioneRicerca
+    // TELA 1 - Passo 1: Seleciona regioneRicerca e dispara o postback de atualização
     const regSel = page.locator('#regioneRicerca, select[name="regioneRicerca"]').first();
     if (await regSel.count() > 0 && regName) {
       const regVal = await regSel.evaluate((el, r) => {
@@ -77,21 +77,48 @@ app.get('/consultar', async (req, res) => {
       }, regName);
       if (regVal) {
         await regSel.selectOption(regVal);
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        const aggBtn = page.locator('input[name*="aggiorna" i]').first();
+        if (await aggBtn.count() > 0) {
+          await Promise.all([
+            page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}),
+            aggBtn.click({ force: true })
+          ]);
+        }
         await page.waitForTimeout(1000);
       }
     }
 
-    // TELA 1 - Passo 2: Seleciona ufficioRicerca pelo idufficio
+    // TELA 1 - Passo 2: Seleciona ufficioRicerca pelo idufficio (ou nome da cidade) e atualiza registros
+    const cityPrefixMap = {
+      '0320060099': 'Trieste', '0270420098': 'Venezia', '0270420065': 'Venezia',
+      '0580910098': 'Roma', '0580910065': 'Roma', '0151460094': 'Milano',
+      '0370060094': 'Bologna', '0222050099': 'Trento', '0012720095': 'Torino',
+      '0100250093': 'Genova', '0480170090': 'Firenze', '0420020093': 'Ancona',
+      '0540390094': 'Perugia', '0660490099': 'Aquila', '0700060095': 'Campobasso',
+      '0630490096': 'Napoli', '0651160091': 'Salerno', '0720060097': 'Bari',
+      '0750350091': 'Lecce', '0760630091': 'Potenza', '0790230090': 'Catanzaro',
+      '0800630097': 'Reggio', '0820530098': 'Palermo', '0870150093': 'Catania',
+      '0920090097': 'Cagliari'
+    };
+    const cityHint = cityPrefixMap[idufficio] || '';
     const uffSel = page.locator('#ufficioRicerca, select[name="ufficioRicerca"]').first();
     if (await uffSel.count() > 0) {
-      const uffVal = await uffSel.evaluate((el, id) => {
-        const o = Array.from(el.options).find(opt => (opt.value || '').includes(id));
+      const uffVal = await uffSel.evaluate((el, { id, city }) => {
+        let o = Array.from(el.options).find(opt => (opt.value || '').includes(id));
+        if (!o && city) {
+          o = Array.from(el.options).find(opt => opt.text.toLowerCase().includes(city.toLowerCase()) && /tribunale/i.test(opt.text));
+        }
         return o ? o.value : null;
-      }, idufficio);
+      }, { id: idufficio, city: cityHint });
       if (uffVal) {
         await uffSel.selectOption(uffVal);
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        const aggBtn2 = page.locator('input[name*="aggiorna" i]').nth(1);
+        if (await aggBtn2.count() > 0) {
+          await Promise.all([
+            page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}),
+            aggBtn2.click({ force: true })
+          ]);
+        }
         await page.waitForTimeout(1000);
       }
     }
@@ -105,11 +132,11 @@ app.get('/consultar', async (req, res) => {
       });
       if (regisVal) {
         await regisSel.selectOption(regisVal);
-        await page.waitForTimeout(1000);
+        await page.waitForTimeout(800);
       }
     }
 
-    // TELA 1 - Passo 4: Clica no botão Avanti / Ricerca para abrir a Tela 2 (onde ficam Numero e Anno)
+    // TELA 1 - Passo 4: Clica no botão Avanti / Ricerca para abrir a Tela 2
     const step1Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
     if (await step1Btn.count() > 0) {
       await Promise.all([
@@ -119,7 +146,7 @@ app.get('/consultar', async (req, res) => {
       await page.waitForTimeout(1500);
     }
 
-    // TELA 2 - Resolve reCAPTCHA ou CAPTCHA de imagem se presente
+    // TELA 2 - Resolve reCAPTCHA ou CAPTCHA de imagem
     const siteKey = await page.evaluate(() => {
       const el = document.querySelector('[data-sitekey]');
       return el ? el.getAttribute('data-sitekey') : null;
@@ -178,7 +205,8 @@ app.get('/consultar', async (req, res) => {
       });
 
       const inputs = Array.from(document.querySelectorAll('select, input[type="text"]')).map(el => el.name || el.id).filter(Boolean);
-      const bodySnippet = (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 450);
+      const uffOpts = Array.from(document.querySelectorAll('#ufficioRicerca option')).map(o => o.value + ':' + o.text).slice(0, 5);
+      const regisOpts = Array.from(document.querySelectorAll('#registroRicerca option')).map(o => o.value + ':' + o.text).slice(0, 5);
 
       return {
         pageTitle: document.title,
@@ -187,7 +215,8 @@ app.get('/consultar', async (req, res) => {
         sezione: info.sezione || null,
         storico,
         inputsFound: inputs,
-        bodySnippet
+        uffOpts,
+        regisOpts
       };
     });
 
@@ -202,7 +231,8 @@ app.get('/consultar', async (req, res) => {
       error: 'PST_STEP2_INFO',
       debugTitle: scraped.pageTitle,
       inputsFound: scraped.inputsFound,
-      bodySnippet: scraped.bodySnippet
+      uffOpts: scraped.uffOpts,
+      regisOpts: scraped.regisOpts
     });
   } catch (err) {
     if (browser) await browser.close();
