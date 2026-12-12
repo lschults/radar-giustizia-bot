@@ -54,23 +54,62 @@ app.get('/consultar', async (req, res) => {
     });
     const page = await context.newPage();
 
-    const pstHost = 'pst.' + 'giustizia' + '.it';
-    const pstUrl = 'https://' + pstHost + '/PST/it/pst_2_6.wp';
+    // URL oficial do Contenzioso Civile no Servizi PST Giustizia
+    const pstHost = 'servizipst.' + 'giustizia' + '.it';
+    const pstUrl = 'https://' + pstHost + '/PST/it/pst_2_6_1.wp';
     await page.goto(pstUrl, { waitUntil: 'domcontentloaded', timeout: 35000 });
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(1500);
 
-    // Verifica se há link direto para o serviço anônimo de consulta de registros
-    const serviceLink = await page.evaluate(() => {
-      const links = Array.from(document.querySelectorAll('a'));
-      const target = links.find(a => /consultazione|registri|servizi/i.test(a.href || '') && /pst_2_6|fascicol|anonim/i.test(a.href || ''));
-      return target ? target.href : null;
-    });
-    if (serviceLink && serviceLink !== pstUrl) {
-      await page.goto(serviceLink, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // 1. Seleciona a Região correspondente ao prefixo do idufficio (ex: 032 -> Friuli-Venezia Giulia)
+    const regPrefixMap = {
+      '066': 'Abruzzo', '076': 'Basilicata', '079': 'Calabria', '080': 'Calabria',
+      '063': 'Campania', '065': 'Campania', '037': 'Emilia-Romagna', '032': 'Friuli-Venezia Giulia',
+      '058': 'Lazio', '010': 'Liguria', '015': 'Lombardia', '042': 'Marche',
+      '070': 'Molise', '001': 'Piemonte', '072': 'Puglia', '075': 'Puglia',
+      '092': 'Sardegna', '082': 'Sicilia', '087': 'Sicilia', '048': 'Toscana',
+      '022': 'Trentino-Alto Adige', '054': 'Umbria', '007': 'Valle d\'Aosta', '027': 'Veneto'
+    };
+    const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
+
+    const regSel = await page.$('select[name*="regione" i], select[id*="regione" i]');
+    if (regSel && regName) {
+      await page.evaluate(({ el, regName }) => {
+        const opt = Array.from(el.options).find(o => o.text.toLowerCase().includes(regName.toLowerCase()));
+        if (opt) {
+          el.value = opt.value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }, { el: regSel, regName });
       await page.waitForTimeout(1500);
     }
 
-    // 1. Resolve reCAPTCHA v2 se existir na página
+    // 2. Seleciona o Ufficio Giudiziario pelo idufficio
+    const uffSel = await page.$('select[name*="ufficio" i], select[id*="ufficio" i]');
+    if (uffSel) {
+      await page.evaluate(({ el, idufficio }) => {
+        const opt = Array.from(el.options).find(o => (o.value || '').includes(idufficio));
+        if (opt) {
+          el.value = opt.value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }, { el: uffSel, idufficio });
+      await page.waitForTimeout(1500);
+    }
+
+    // 3. Seleciona o Registro (Ruolo Generale - Contenzioso Civile)
+    const regisSel = await page.$('select[name*="registro" i], select[id*="registro" i]');
+    if (regisSel) {
+      await page.evaluate((el) => {
+        const opt = Array.from(el.options).find(o => /ruolo generale|contenzioso|sicid/i.test(o.text) && o.value);
+        if (opt) {
+          el.value = opt.value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }, regisSel);
+      await page.waitForTimeout(1500);
+    }
+
+    // 4. Resolve reCAPTCHA ou CAPTCHA de imagem
     const siteKey = await page.evaluate(() => {
       const el = document.querySelector('[data-sitekey]');
       return el ? el.getAttribute('data-sitekey') : null;
@@ -84,7 +123,6 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // 2. Resolve CAPTCHA de imagem tradicional se existir na página
     const captchaImg = await page.$('img[src*="captcha" i], img[id*="captcha" i]');
     if (captchaImg && CAPTCHA_KEY) {
       const buf = await captchaImg.screenshot();
@@ -95,25 +133,15 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // 3. Preenche os campos de Órgão, Ruolo e Anno no formulário HTML
-    await page.evaluate(({ idufficio, ruolo, anno }) => {
-      const selUff = document.querySelector('select[name*="ufficio" i], select[id*="ufficio" i]');
-      if (selUff) {
-        const opt = Array.from(selUff.options).find(o => (o.value || '').includes(idufficio));
-        if (opt) {
-          selUff.value = opt.value;
-          selUff.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-      }
-      const inpRuolo = document.querySelector('input[name*="ruolo" i], input[id*="ruolo" i], input[name*="numero" i]');
+    // 5. Preenche Numero e Anno e submete
+    await page.evaluate(({ ruolo, anno }) => {
+      const inpRuolo = document.querySelector('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i]');
       if (inpRuolo) inpRuolo.value = ruolo;
-
       const inpAnno = document.querySelector('input[name*="anno" i], input[id*="anno" i]');
       if (inpAnno) inpAnno.value = anno;
-    }, { idufficio, ruolo, anno });
+    }, { ruolo, anno });
 
-    // 4. Submete o formulário se existir botão de busca
-    const submitBtn = await page.$('input[type="submit"], button[type="submit"], button:has-text("Ricerca"), button:has-text("Cerca")');
+    const submitBtn = await page.$('input[type="submit"], button[type="submit"], input[value*="Ricerca" i], button:has-text("Ricerca")');
     if (submitBtn) {
       await Promise.all([
         page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {}),
@@ -122,7 +150,7 @@ app.get('/consultar', async (req, res) => {
       await page.waitForTimeout(1500);
     }
 
-    // 5. Extrai os dados da tabela de resultado ou retorna diagnóstico detalhado
+    // 6. Extrai dados da tabela resultante ou retorna os campos encontrados para ajuste fino
     const scraped = await page.evaluate(() => {
       const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
         Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
@@ -140,12 +168,15 @@ app.get('/consultar', async (req, res) => {
         }
       });
 
+      const inputs = Array.from(document.querySelectorAll('select, input[type="text"]')).map(el => el.name || el.id).filter(Boolean);
+
       return {
         pageTitle: document.title,
         stato: info.stato || null,
         giudice: info.giudice || null,
         sezione: info.sezione || null,
-        storico
+        storico,
+        inputsFound: inputs
       };
     });
 
@@ -156,7 +187,7 @@ app.get('/consultar', async (req, res) => {
       return res.json(scraped);
     }
 
-    return res.status(502).json({ error: 'PST_FORM_NO_MATCH', debugTitle: scraped.pageTitle });
+    return res.status(502).json({ error: 'PST_STEP_INFO', debugTitle: scraped.pageTitle, inputsFound: scraped.inputsFound });
   } catch (err) {
     if (browser) await browser.close();
     return res.status(500).json({ error: err.message });
