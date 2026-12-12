@@ -68,7 +68,7 @@ app.get('/consultar', async (req, res) => {
     };
     const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
 
-    // TELA 1 - Passo 1: Seleciona regioneRicerca e dispara o postback de atualização
+    // TELA 1 - Passo 1: Seleciona regioneRicerca e dispara o postback via JS puro
     const regSel = page.locator('#regioneRicerca, select[name="regioneRicerca"]').first();
     if (await regSel.count() > 0 && regName) {
       const regVal = await regSel.evaluate((el, r) => {
@@ -81,14 +81,14 @@ app.get('/consultar', async (req, res) => {
         if (await aggBtn.count() > 0) {
           await Promise.all([
             page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}),
-            aggBtn.click({ force: true })
+            aggBtn.evaluate(el => el.click())
           ]);
         }
         await page.waitForTimeout(1000);
       }
     }
 
-    // TELA 1 - Passo 2: Seleciona ufficioRicerca pelo idufficio (ou nome da cidade) e atualiza registros
+    // TELA 1 - Passo 2: Seleciona ufficioRicerca pelo idufficio (ou nome da cidade)
     const cityPrefixMap = {
       '0320060099': 'Trieste', '0270420098': 'Venezia', '0270420065': 'Venezia',
       '0580910098': 'Roma', '0580910065': 'Roma', '0151460094': 'Milano',
@@ -116,7 +116,7 @@ app.get('/consultar', async (req, res) => {
         if (await aggBtn2.count() > 0) {
           await Promise.all([
             page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}),
-            aggBtn2.click({ force: true })
+            aggBtn2.evaluate(el => el.click())
           ]);
         }
         await page.waitForTimeout(1000);
