@@ -68,7 +68,6 @@ app.get('/consultar', async (req, res) => {
     };
     const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
 
-    // TELA 1 - Passo 1: Seleciona regioneRicerca e dispara o postback via JS puro
     const regSel = page.locator('#regioneRicerca, select[name="regioneRicerca"]').first();
     if (await regSel.count() > 0 && regName) {
       const regVal = await regSel.evaluate((el, r) => {
@@ -88,7 +87,6 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // TELA 1 - Passo 2: Seleciona ufficioRicerca pelo idufficio (ou nome da cidade)
     const cityPrefixMap = {
       '0320060099': 'Trieste', '0270420098': 'Venezia', '0270420065': 'Venezia',
       '0580910098': 'Roma', '0580910065': 'Roma', '0151460094': 'Milano',
@@ -123,7 +121,6 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // TELA 1 - Passo 3: Seleciona registroRicerca (Contenzioso Civile / Ruolo Generale)
     const regisSel = page.locator('#registroRicerca, select[name="registroRicerca"]').first();
     if (await regisSel.count() > 0) {
       const regisVal = await regisSel.evaluate((el) => {
@@ -136,48 +133,57 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // TELA 1 - Passo 4: Clica no botão Avanti / Ricerca para abrir a Tela 2
     const step1Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
     if (await step1Btn.count() > 0) {
       await Promise.all([
         page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
         step1Btn.click({ force: true })
       ]);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(2000);
     }
 
-    // TELA 2 - Resolve reCAPTCHA ou CAPTCHA de imagem
-    const siteKey = await page.evaluate(() => {
+    // TELA 2 (Contenzioso Civile): Localiza o frame ou página principal onde está o formulário de busca
+    let targetFrame = page.mainFrame();
+    for (const f of page.frames()) {
+      const hasInput = await f.locator('input').count().catch(() => 0);
+      if (hasInput > 0 && f !== page.mainFrame()) {
+        targetFrame = f;
+        break;
+      }
+    }
+
+    // Resolve reCAPTCHA ou CAPTCHA de imagem no frame ativo
+    const siteKey = await targetFrame.evaluate(() => {
       const el = document.querySelector('[data-sitekey]');
       return el ? el.getAttribute('data-sitekey') : null;
     });
     if (siteKey && CAPTCHA_KEY) {
-      const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: page.url() });
+      const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: targetFrame.url() });
       if (token) {
-        await page.evaluate((t) => {
+        await targetFrame.evaluate((t) => {
           document.querySelectorAll('[name="g-recaptcha-response"]').forEach(el => { el.value = t; });
         }, token);
       }
     }
 
-    const captchaImg = page.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
+    const captchaImg = targetFrame.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
     if (await captchaImg.count() > 0 && CAPTCHA_KEY) {
       const buf = await captchaImg.screenshot();
       const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
       if (code) {
-        const capInput = page.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
+        const capInput = targetFrame.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
         if (await capInput.count() > 0) await capInput.fill(code);
       }
     }
 
-    // TELA 2 - Preenche Numero e Anno e clica em Ricerca
-    const inpRuolo = page.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i]').first();
+    // Preenche Numero e Anno (aceitando input text, number ou tel)
+    const inpRuolo = targetFrame.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i], input[id*="ruolo" i]').first();
     if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
 
-    const inpAnno = page.locator('input[name*="anno" i], input[id*="anno" i]').first();
+    const inpAnno = targetFrame.locator('input[name*="anno" i], input[id*="anno" i]').first();
     if (await inpAnno.count() > 0) await inpAnno.fill(anno);
 
-    const step2Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
+    const step2Btn = targetFrame.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen), button:has-text("Ricerca"), button:has-text("Cerca")').last();
     if (await step2Btn.count() > 0) {
       await Promise.all([
         page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
@@ -187,7 +193,7 @@ app.get('/consultar', async (req, res) => {
     }
 
     // Extrai dados da tabela resultante
-    const scraped = await page.evaluate(() => {
+    const scraped = await targetFrame.evaluate(() => {
       const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
         Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
       ).filter(r => r.length >= 2);
@@ -204,9 +210,8 @@ app.get('/consultar', async (req, res) => {
         }
       });
 
-      const inputs = Array.from(document.querySelectorAll('select, input[type="text"]')).map(el => el.name || el.id).filter(Boolean);
-      const uffOpts = Array.from(document.querySelectorAll('#ufficioRicerca option')).map(o => o.value + ':' + o.text).slice(0, 5);
-      const regisOpts = Array.from(document.querySelectorAll('#registroRicerca option')).map(o => o.value + ':' + o.text).slice(0, 5);
+      const allInputs = Array.from(document.querySelectorAll('select, input')).map(el => (el.name || el.id || el.type)).filter(Boolean);
+      const bodySnippet = (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 450);
 
       return {
         pageTitle: document.title,
@@ -214,9 +219,8 @@ app.get('/consultar', async (req, res) => {
         giudice: info.giudice || null,
         sezione: info.sezione || null,
         storico,
-        inputsFound: inputs,
-        uffOpts,
-        regisOpts
+        allInputs,
+        bodySnippet
       };
     });
 
@@ -228,11 +232,10 @@ app.get('/consultar', async (req, res) => {
     }
 
     return res.status(502).json({
-      error: 'PST_STEP2_INFO',
+      error: 'PST_CONTENZIOSO_INFO',
       debugTitle: scraped.pageTitle,
-      inputsFound: scraped.inputsFound,
-      uffOpts: scraped.uffOpts,
-      regisOpts: scraped.regisOpts
+      allInputs: scraped.allInputs,
+      bodySnippet: scraped.bodySnippet
     });
   } catch (err) {
     if (browser) await browser.close();
