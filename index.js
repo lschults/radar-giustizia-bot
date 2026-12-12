@@ -68,7 +68,7 @@ app.get('/consultar', async (req, res) => {
     };
     const regName = regPrefixMap[idufficio.slice(0, 3)] || '';
 
-    const regSel = page.locator('#regioneRicerca, select[name="regioneRicerca"]').first();
+    const regSel = page.locator('#regioneRicerca').first();
     if (await regSel.count() > 0 && regName) {
       const regVal = await regSel.evaluate((el, r) => {
         const o = Array.from(el.options).find(opt => opt.text.toLowerCase().includes(r.toLowerCase()));
@@ -76,14 +76,8 @@ app.get('/consultar', async (req, res) => {
       }, regName);
       if (regVal) {
         await regSel.selectOption(regVal);
-        const aggBtn = page.locator('input[name*="aggiorna" i]').first();
-        if (await aggBtn.count() > 0) {
-          await Promise.all([
-            page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}),
-            aggBtn.evaluate(el => el.click())
-          ]);
-        }
-        await page.waitForTimeout(1000);
+        await page.locator('input[name*="aggiorna" i]').first().evaluate(el => el.click()).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
       }
     }
 
@@ -99,7 +93,7 @@ app.get('/consultar', async (req, res) => {
       '0920090097': 'Cagliari'
     };
     const cityHint = cityPrefixMap[idufficio] || '';
-    const uffSel = page.locator('#ufficioRicerca, select[name="ufficioRicerca"]').first();
+    const uffSel = page.locator('#ufficioRicerca').first();
     if (await uffSel.count() > 0) {
       const uffVal = await uffSel.evaluate((el, { id, city }) => {
         let o = Array.from(el.options).find(opt => (opt.value || '').includes(id));
@@ -110,27 +104,18 @@ app.get('/consultar', async (req, res) => {
       }, { id: idufficio, city: cityHint });
       if (uffVal) {
         await uffSel.selectOption(uffVal);
-        const aggBtn2 = page.locator('input[name*="aggiorna" i]').nth(1);
-        if (await aggBtn2.count() > 0) {
-          await Promise.all([
-            page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {}),
-            aggBtn2.evaluate(el => el.click())
-          ]);
-        }
-        await page.waitForTimeout(1000);
+        await page.locator('input[name*="aggiorna" i]').nth(1).evaluate(el => el.click()).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
       }
     }
 
-    const regisSel = page.locator('#registroRicerca, select[name="registroRicerca"]').first();
+    const regisSel = page.locator('#registroRicerca').first();
     if (await regisSel.count() > 0) {
       const regisVal = await regisSel.evaluate((el) => {
         const o = Array.from(el.options).find(opt => /contenzioso|ruolo generale|sicid/i.test(opt.text) && opt.value);
         return o ? o.value : null;
       });
-      if (regisVal) {
-        await regisSel.selectOption(regisVal);
-        await page.waitForTimeout(800);
-      }
+      if (regisVal) await regisSel.selectOption(regisVal);
     }
 
     const step1Btn = page.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen)').last();
@@ -139,100 +124,61 @@ app.get('/consultar', async (req, res) => {
         page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
         step1Btn.click({ force: true })
       ]);
+      await page.waitForTimeout(3000);
+    }
+
+    // Usa locators nativos do Playwright (que atravessam Shadow DOM automaticamente)
+    const visibleInputs = page.locator('input:visible');
+    const countInputs = await visibleInputs.count();
+
+    if (countInputs >= 2) {
+      await visibleInputs.nth(0).fill(ruolo);
+      await visibleInputs.nth(1).fill(anno);
+
+      const captchaImg = page.locator('img[src*="captcha" i]:visible, img:visible').filter({ hasNot: page.locator('[src*="logo" i], [src*="banner" i], [src*="stemma" i]') }).first();
+      if (countInputs >= 3 && await captchaImg.count() > 0 && CAPTCHA_KEY) {
+        const buf = await captchaImg.screenshot();
+        const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
+        if (code) await visibleInputs.nth(2).fill(code);
+      }
+
+      const searchBtn = page.locator('button:visible, input[type="submit"]:visible').filter({ hasText: /ricerca|cerca|avanti/i }).first();
+      if (await searchBtn.count() > 0) {
+        await searchBtn.click({ force: true });
+      } else {
+        await page.keyboard.press('Enter');
+      }
+      await page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {});
       await page.waitForTimeout(2500);
     }
 
-    // Procura em TODOS os frames da página onde está o formulário de Numero / Anno
-    let formFrame = null;
-    const frameDebug = [];
-    for (const f of page.frames()) {
-      const info = await f.evaluate(() => {
-        const inputs = Array.from(document.querySelectorAll('input, select')).map(el => (el.name || el.id || el.type)).filter(Boolean);
-        return { url: window.location.href, inputs };
-      }).catch(() => ({ url: '', inputs: [] }));
-      frameDebug.push(info);
-      if (info.inputs.some(n => /numero|ruolo|anno|captcha/i.test(n))) {
-        formFrame = f;
+    const pageText = await page.locator('body').innerText();
+    const lines = pageText.split('\n').map(l => l.trim()).filter(Boolean);
+    const storico = [];
+    let stato = null;
+    let giudice = null;
+
+    for (let i = 0; i < lines.length; i++) {
+      if (/stato fascicolo|stato:/i.test(lines[i]) && lines[i + 1]) stato = lines[i + 1];
+      if (/giudice:/i.test(lines[i]) && lines[i + 1]) giudice = lines[i + 1];
+      if (/^\d{2}\/\d{2}\/\d{4}$/.test(lines[i]) && lines[i + 1]) {
+        storico.push({ data: lines[i], descrizione: lines[i + 1] });
       }
-    }
-
-    if (formFrame) {
-      const siteKey = await formFrame.evaluate(() => {
-        const el = document.querySelector('[data-sitekey]');
-        return el ? el.getAttribute('data-sitekey') : null;
-      });
-      if (siteKey && CAPTCHA_KEY) {
-        const token = await solveCaptcha({ method: 'userrecaptcha', googlekey: siteKey, pageurl: formFrame.url() });
-        if (token) {
-          await formFrame.evaluate((t) => {
-            document.querySelectorAll('[name="g-recaptcha-response"]').forEach(el => { el.value = t; });
-          }, token);
-        }
-      }
-
-      const captchaImg = formFrame.locator('img[src*="captcha" i], img[id*="captcha" i]').first();
-      if (await captchaImg.count() > 0 && CAPTCHA_KEY) {
-        const buf = await captchaImg.screenshot();
-        const code = await solveCaptcha({ method: 'base64', body: buf.toString('base64') });
-        if (code) {
-          const capInput = formFrame.locator('input[name*="captcha" i], input[id*="captcha" i]').first();
-          if (await capInput.count() > 0) await capInput.fill(code);
-        }
-      }
-
-      const inpRuolo = formFrame.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i], input[id*="ruolo" i]').first();
-      if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
-
-      const inpAnno = formFrame.locator('input[name*="anno" i], input[id*="anno" i]').first();
-      if (await inpAnno.count() > 0) await inpAnno.fill(anno);
-
-      const step2Btn = formFrame.locator('input[type="submit"]:not(.noscreen), button[type="submit"]:not(.noscreen), button:has-text("Ricerca"), button:has-text("Cerca")').last();
-      if (await step2Btn.count() > 0) {
-        await Promise.all([
-          page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
-          step2Btn.click({ force: true })
-        ]);
-        await page.waitForTimeout(2500);
-      }
-
-      const scraped = await formFrame.evaluate(() => {
-        const rows = Array.from(document.querySelectorAll('table tr')).map(tr =>
-          Array.from(tr.querySelectorAll('th, td')).map(td => td.innerText.trim()).filter(Boolean)
-        ).filter(r => r.length >= 2);
-
-        const info = {};
-        const storico = [];
-        rows.forEach(r => {
-          const k = r[0].toLowerCase();
-          if (k.includes('stato')) info.stato = r[1];
-          if (k.includes('giudice')) info.giudice = r[1];
-          if (k.includes('sezione')) info.sezione = r[1];
-          if (/^\d{2}\/\d{2}\/\d{4}$/.test(r[0])) {
-            storico.push({ data: r[0], descrizione: r.slice(1).join(' — ') });
-          }
-        });
-
-        return {
-          stato: info.stato || null,
-          giudice: info.giudice || null,
-          sezione: info.sezione || null,
-          storico,
-          rawRows: rows.slice(0, 12)
-        };
-      });
-
-      await browser.close();
-
-      if (scraped.stato || scraped.giudice || scraped.storico.length > 0) {
-        cache.set(key, scraped);
-        return res.json(scraped);
-      }
-
-      return res.status(502).json({ error: 'PST_FRAME_RESULT_EMPTY', rawRows: scraped.rawRows });
     }
 
     await browser.close();
-    return res.status(502).json({ error: 'PST_NO_FORM_FRAME', frames: frameDebug });
+
+    if (stato || giudice || storico.length > 0) {
+      const payload = { stato, giudice, storico };
+      cache.set(key, payload);
+      return res.json(payload);
+    }
+
+    return res.status(502).json({
+      error: 'PST_SHADOW_CHECK',
+      visibleInputsCount: countInputs,
+      textPreview: lines.slice(0, 25)
+    });
   } catch (err) {
     if (browser) await browser.close();
     return res.status(500).json({ error: err.message });
