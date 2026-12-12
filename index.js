@@ -131,20 +131,20 @@ app.get('/consultar', async (req, res) => {
       }
     }
 
-    // 5. Preenche Numero e Anno e clica em Ricerca
+    // 5. Preenche Numero e Anno e clica no botão real de busca (ignorando .noscreen)
     const inpRuolo = page.locator('input[name*="numero" i], input[name*="ruolo" i], input[id*="numero" i]').first();
     if (await inpRuolo.count() > 0) await inpRuolo.fill(ruolo);
 
     const inpAnno = page.locator('input[name*="anno" i], input[id*="anno" i]').first();
     if (await inpAnno.count() > 0) await inpAnno.fill(anno);
 
-    const submitBtn = page.locator('input[type="submit"], button[type="submit"], input[value*="Ricerca" i], button:has-text("Ricerca")').first();
+    const submitBtn = page.locator('input[type="submit"]:not(.noscreen)[value*="Ricerca" i], input[type="submit"]:not(.noscreen)[value*="Cerca" i], input[type="submit"]:not(.noscreen)[value*="Avanti" i], button:not(.noscreen):has-text("Ricerca"), input[type="submit"]:not(.noscreen)').last();
     if (await submitBtn.count() > 0) {
       await Promise.all([
         page.waitForLoadState('networkidle', { timeout: 25000 }).catch(() => {}),
-        submitBtn.click()
+        submitBtn.click({ force: true })
       ]);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(2000);
     }
 
     // 6. Extrai dados da tabela resultante
