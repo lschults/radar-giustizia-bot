@@ -9,6 +9,7 @@ app.use((req, res, next) => {
 
 const CAPTCHA_KEY = process.env.TWOCAPTCHA_KEY || '';
 const cache = new Map();
+const pvpCache = new Map();
 
 async function solveCaptcha(params) {
   if (!CAPTCHA_KEY) return null;
@@ -28,7 +29,7 @@ async function solveCaptcha(params) {
 }
 
 app.get('/', (req, res) => {
-  res.json({ ok: true, service: 'Radar Italiano Giustizia Bot', captchaConfigured: Boolean(CAPTCHA_KEY) });
+  res.json({ ok: true, service: 'Radar Italiano Giustizia & PVP Bot', captchaConfigured: Boolean(CAPTCHA_KEY) });
 });
 
 app.get('/consultar', async (req, res) => {
@@ -57,7 +58,6 @@ app.get('/consultar', async (req, res) => {
     const pstHost = 'servizipst.' + 'giustizia' + '.it';
     const pstUrl = 'https://' + pstHost + '/PST/it/pst_2_6_1.wp';
     await page.goto(pstUrl, { waitUntil: 'networkidle', timeout: 35000 });
-
     const regPrefixMap = {
       '066': 'Abruzzo', '076': 'Basilicata', '079': 'Calabria', '080': 'Calabria',
       '063': 'Campania', '065': 'Campania', '037': 'Emilia-Romagna', '032': 'Friuli',
@@ -127,7 +127,6 @@ app.get('/consultar', async (req, res) => {
       await page.waitForTimeout(3000);
     }
 
-    // Usa locators nativos do Playwright (que atravessam Shadow DOM automaticamente)
     const visibleInputs = page.locator('input:visible');
     const countInputs = await visibleInputs.count();
 
@@ -182,6 +181,85 @@ app.get('/consultar', async (req, res) => {
   } catch (err) {
     if (browser) await browser.close();
     return res.status(500).json({ error: err.message });
+  }
+});
+app.get('/pvp-imoveis', async (req, res) => {
+  const comune = String(req.query.comune || '').trim();
+  const regione = String(req.query.regione || '').trim();
+  const prezzoMax = req.query.prezzoMax ? Number(req.query.prezzoMax) : 0;
+  const pageNumber = Math.max(0, Number(req.query.page || 0));
+
+  const cKey = `pvp_${comune}_${regione}_${prezzoMax}_${pageNumber}`;
+  if (pvpCache.has(cKey)) {
+    const entry = pvpCache.get(cKey);
+    if (Date.now() - entry.ts < 30 * 60 * 1000) {
+      return res.json(entry.data);
+    }
+  }
+
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+    const context = await browser.newContext({
+      locale: 'it-IT',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+    });
+    const page = await context.newPage();
+
+    const pvpHost = 'pvp.' + 'giustizia' + '.it';
+    const pvpHome = 'https://' + pvpHost + '/pvp/it/homepage.page';
+    const pvpApi  = 'https://' + pvpHost + '/pvp-rest/api/v1/annunci/search';
+
+    await page.goto(pvpHome, { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+    const payload = {
+      categoria: 'IMMOBILI',
+      comune: comune,
+      regione: regione,
+      prezzoMax: prezzoMax > 0 ? prezzoMax : null,
+      pageSize: 20,
+      pageNumber: pageNumber,
+      ordinamento: 'DATA_VENDITA_ASC'
+    };
+
+    const apiResp = await page.evaluate(async ({ url, body }) => {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      if (!r.ok) return { error: r.status };
+      return await r.json();
+    }, { url: pvpApi, body: payload });
+
+    await browser.close();
+
+    if (apiResp && !apiResp.error) {
+      const rawList = apiResp.content || apiResp.annunci || [];
+      const items = rawList.map(row => ({
+        id: row.idAnnuncio || row.id || '',
+        titulo: row.titolo || row.tipologia || 'Imóvel em Leilão Judicial',
+        comune: row.comune || 'Itália',
+        prov: row.provincia || '',
+        regione: row.regione || '',
+        endereco: row.indirizzo || '',
+        base: Number(row.prezzoBase || 0),
+        minima: Number(row.offertaMinima || row.prezzoBase || 0),
+        data: row.dataVendita ? String(row.dataVendita).slice(0, 10) : 'Consultar edital',
+        trib: row.tribunale || 'Tribunale Ordinario',
+        foto: row.urlImmagine || row.foto || '',
+        url: pvpHome
+      }));
+
+      const out = { ok: true, total: Number(apiResp.totalElements || items.length), items };
+      pvpCache.set(cKey, { ts: Date.now(), data: out });
+      return res.json(out);
+    }
+
+    return res.status(502).json({ ok: false, status: apiResp ? apiResp.error : 'EMPTY' });
+  } catch (err) {
+    if (browser) await browser.close();
+    return res.status(500).json({ ok: false, error: err.message });
   }
 });
 
